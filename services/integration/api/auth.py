@@ -88,11 +88,34 @@ class InMemoryIdentityStore:
         return self._users_by_id.get(user_id)
 
     def register_project(self, project_id: str, owner_id: str, members: Optional[List[str]] = None) -> None:
+        member_roles = {m: "editor" for m in (members or [])}
+        member_roles[owner_id] = "owner"
         self._projects[project_id] = {
             "project_id": project_id,
             "owner_id": owner_id,
-            "members": list(members or []),
+            "members": list(member_roles.keys()),
+            "member_roles": member_roles,
         }
+
+    def set_project_member(self, project_id: str, user_id: str, project_role: str = "editor") -> Dict[str, Any]:
+        proj = self._projects.get(project_id)
+        if proj is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+        if project_role not in {"owner", "editor", "viewer"}:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Invalid project role")
+        proj["member_roles"][user_id] = project_role
+        proj["members"] = list(proj["member_roles"].keys())
+        return proj
+
+    def remove_project_member(self, project_id: str, user_id: str) -> Dict[str, Any]:
+        proj = self._projects.get(project_id)
+        if proj is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+        if user_id == proj["owner_id"]:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot remove project owner")
+        proj["member_roles"].pop(user_id, None)
+        proj["members"] = list(proj["member_roles"].keys())
+        return proj
 
     def get_project(self, project_id: str) -> Optional[Dict[str, Any]]:
         return self._projects.get(project_id)
@@ -120,6 +143,11 @@ class SensitiveActionRequest(BaseModel):
     operation: str
     approved: bool = False
     approver_role: Optional[str] = None
+
+
+class ProjectMemberRequest(BaseModel):
+    user_id: str
+    project_role: str = "editor"
 
 
 class UserProfileResponse(BaseModel):
@@ -263,6 +291,75 @@ async def get_project_scoped(
         members=proj.get("members"),
     )
     return proj
+
+
+@router.get("/projects/{project_id}/members")
+async def list_project_members(
+    project_id: str,
+    payload: TokenPayload = Depends(RequirePermission(Permission.PROJECT_READ)),
+) -> Dict[str, Any]:
+    proj = default_identity_store.get_project(project_id)
+    if proj is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    require_project_access(
+        user_id=payload.sub,
+        role=payload.role,
+        project_owner_id=proj["owner_id"],
+        project_id=project_id,
+        members=proj.get("members"),
+    )
+    return {"project_id": project_id, "member_roles": proj.get("member_roles", {})}
+
+
+@router.post("/projects/{project_id}/members")
+async def add_project_member(
+    project_id: str,
+    body: ProjectMemberRequest,
+    payload: TokenPayload = Depends(RequirePermission(Permission.PROJECT_WRITE)),
+) -> Dict[str, Any]:
+    proj = default_identity_store.get_project(project_id)
+    if proj is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    if payload.sub != proj["owner_id"] and payload.role not in {Role.OWNER.value, Role.ADMIN.value}:
+        default_auth_audit.record(
+            "auth.project.share_denied",
+            "denied",
+            user_id=payload.sub,
+            resource=f"project:{project_id}",
+            detail="Only project owner or admin can manage members",
+        )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only project owner or admin can manage members")
+    updated = default_identity_store.set_project_member(project_id, body.user_id, body.project_role)
+    default_auth_audit.record(
+        "auth.project.member_added",
+        "success",
+        user_id=payload.sub,
+        resource=f"project:{project_id}",
+        metadata={"member_id": body.user_id, "project_role": body.project_role},
+    )
+    return {"project_id": project_id, "member_roles": updated["member_roles"]}
+
+
+@router.delete("/projects/{project_id}/members/{member_user_id}")
+async def remove_project_member(
+    project_id: str,
+    member_user_id: str,
+    payload: TokenPayload = Depends(RequirePermission(Permission.PROJECT_WRITE)),
+) -> Dict[str, Any]:
+    proj = default_identity_store.get_project(project_id)
+    if proj is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    if payload.sub != proj["owner_id"] and payload.role not in {Role.OWNER.value, Role.ADMIN.value}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only project owner or admin can manage members")
+    updated = default_identity_store.remove_project_member(project_id, member_user_id)
+    default_auth_audit.record(
+        "auth.project.member_removed",
+        "success",
+        user_id=payload.sub,
+        resource=f"project:{project_id}",
+        metadata={"member_id": member_user_id},
+    )
+    return {"project_id": project_id, "member_roles": updated["member_roles"]}
 
 
 @router.post("/plugins/manage")
