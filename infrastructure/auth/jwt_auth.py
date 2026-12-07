@@ -13,7 +13,8 @@ Token structure:
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Iterable, Optional
+import uuid
 
 import structlog
 from fastapi import Depends, HTTPException, status
@@ -44,6 +45,8 @@ class TokenPayload(BaseModel):
     type: str            # "access" | "refresh"
     exp:  int
     iat:  int
+    jti:  Optional[str] = None
+    kid:  Optional[str] = None
 
 
 class RegisterRequest(BaseModel):
@@ -79,7 +82,13 @@ def verify_password(plain: str, hashed: str) -> bool:
 
 # ── Token creation ────────────────────────────────────────────
 
-def create_access_token(user_id: str, role: str) -> str:
+def create_access_token(
+    user_id: str,
+    role: str,
+    *,
+    jti: Optional[str] = None,
+    kid: Optional[str] = None,
+) -> str:
     settings = get_settings()
     now = datetime.now(timezone.utc)
     payload = {
@@ -88,11 +97,20 @@ def create_access_token(user_id: str, role: str) -> str:
         "type": "access",
         "iat":  int(now.timestamp()),
         "exp":  int((now + timedelta(seconds=settings.jwt_access_token_ttl)).timestamp()),
+        "jti":  jti or str(uuid.uuid4()),
     }
+    if kid:
+        payload["kid"] = kid
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
-def create_refresh_token(user_id: str, role: str) -> str:
+def create_refresh_token(
+    user_id: str,
+    role: str,
+    *,
+    jti: Optional[str] = None,
+    kid: Optional[str] = None,
+) -> str:
     settings = get_settings()
     now = datetime.now(timezone.utc)
     payload = {
@@ -101,7 +119,10 @@ def create_refresh_token(user_id: str, role: str) -> str:
         "type": "refresh",
         "iat":  int(now.timestamp()),
         "exp":  int((now + timedelta(seconds=settings.jwt_refresh_token_ttl)).timestamp()),
+        "jti":  jti or str(uuid.uuid4()),
     }
+    if kid:
+        payload["kid"] = kid
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
@@ -116,21 +137,29 @@ def create_token_pair(user_id: str, role: str) -> TokenPair:
 
 # ── Token verification ────────────────────────────────────────
 
-def decode_token(token: str) -> TokenPayload:
+def decode_token(
+    token: str,
+    *,
+    previous_secrets: Optional[Iterable[str]] = None,
+) -> TokenPayload:
     """
-    Decodes and validates a JWT. Raises HTTPException on invalid/expired tokens.
+    Decodes and validates a JWT. Supports key rotation via ``previous_secrets``.
+    Raises HTTPException on invalid/expired tokens.
     """
     settings = get_settings()
-    try:
-        raw = jwt.decode(token, settings.jwt_secret,
-                         algorithms=[settings.jwt_algorithm])
-        return TokenPayload(**raw)
-    except JWTError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Invalid or expired token: {exc}",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+    secrets = [settings.jwt_secret, *(previous_secrets or ())]
+    last_exc: Optional[Exception] = None
+    for secret in secrets:
+        try:
+            raw = jwt.decode(token, secret, algorithms=[settings.jwt_algorithm])
+            return TokenPayload(**raw)
+        except JWTError as exc:
+            last_exc = exc
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail=f"Invalid or expired token: {last_exc}",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
 
 
 # ── FastAPI dependencies ───────────────────────────────────────
