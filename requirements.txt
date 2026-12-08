@@ -29,6 +29,7 @@ nats-py>=2.7                 # infrastructure/messaging/nats_client.py
 # --- auth ---
 python-jose[cryptography]>=3.3   # infrastructure/auth/jwt_auth.py
 passlib>=1.7.4
+bcrypt>=4.1                      # infrastructure/auth/jwt_auth.py
 
 # --- LLM providers: lazily imported inside core/llm/providers/*, so install
 # only the one(s) you use:

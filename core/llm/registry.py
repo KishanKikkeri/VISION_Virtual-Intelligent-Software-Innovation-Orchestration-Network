@@ -127,5 +127,5 @@ def _build_adapter(name: str, api_key: Optional[str]) -> object:
     if name == "ollama":
         from core.llm.providers.ollama import OllamaProvider
         settings = get_settings()
-        return OllamaProvider(base_url=settings.ollama_base_url)
+        return OllamaProvider(base_url=settings.ollama_base_url, default_model=settings.ollama_model)
     raise ValueError(f"Unknown provider: '{name}'")

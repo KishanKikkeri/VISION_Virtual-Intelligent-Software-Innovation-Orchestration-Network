@@ -77,10 +77,10 @@ PROVIDER_TIER_MODELS: Dict[str, Dict[ModelTier, str]] = {
         ModelTier.PREMIUM:  "gemini-2.5-pro",
     },
     "ollama": {
-        ModelTier.ECONOMY:  "mistral",
-        ModelTier.STANDARD: "llama3.3",
-        ModelTier.ADVANCED: "llama3.3",
-        ModelTier.PREMIUM:  "deepseek-r1",
+        ModelTier.ECONOMY:  "qwen3-coder:30b-a3b",
+        ModelTier.STANDARD: "qwen3-coder:30b-a3b",
+        ModelTier.ADVANCED: "qwen3-coder:30b-a3b",
+        ModelTier.PREMIUM:  "qwen3-coder:30b-a3b",
     },
     "openrouter": {
         ModelTier.ECONOMY:  "meta-llama/llama-3.3-70b-instruct",
@@ -148,6 +148,13 @@ def select_provider_and_model(
         if provider in avail:
             models = PROVIDER_TIER_MODELS.get(provider, {})
             model  = models.get(selected_tier, models.get(ModelTier.STANDARD, ""))
+            if provider == "ollama":
+                try:
+                    configured = get_settings().ollama_model
+                    if configured:
+                        model = configured
+                except Exception:
+                    pass
             if model:
                 log.debug("model_selected",
                           provider=provider, model=model,

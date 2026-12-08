@@ -69,9 +69,9 @@ jobs:
       - name: Run release readiness check
         run: |
           python services/integration/release_validation/release_cli.py check "$(cat release/VERSION)" \
-            --format markdown || true
+            --format markdown
       - name: Run Final QA
-        run: python services/integration/release_validation/release_cli.py qa || true
+        run: python services/integration/release_validation/release_cli.py qa
 
   docs-generation:
     runs-on: ubuntu-latest
@@ -101,7 +101,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
       - name: Build release manifest
-        run: python services/integration/release_validation/release_cli.py package "$(cat release/VERSION)" || true
+        run: python services/integration/release_validation/release_cli.py package "$(cat release/VERSION)"
       - uses: actions/upload-artifact@v4
         with:
           name: release-bundle

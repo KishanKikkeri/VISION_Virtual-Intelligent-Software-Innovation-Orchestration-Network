@@ -60,9 +60,10 @@ class Settings(BaseSettings):
     gemini_api_key:       Optional[str] = None
     openrouter_api_key:   Optional[str] = None
     ollama_base_url:      str = "http://localhost:11434"
+    ollama_model:         str = "qwen3-coder:30b-a3b"
 
-    default_llm_provider: str = "anthropic"
-    default_llm_model:    str = "claude-sonnet-4-6"
+    default_llm_provider: str = "ollama"
+    default_llm_model:    str = "qwen3-coder:30b-a3b"
 
     # ── Repository Service (GitHub) ───────────────────────────
     github_token:         Optional[str] = None
@@ -130,6 +131,7 @@ class Settings(BaseSettings):
             self.openai_api_key,
             self.gemini_api_key,
             self.openrouter_api_key,
+            self.ollama_base_url,
         ])
 
 

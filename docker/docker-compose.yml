@@ -169,8 +169,10 @@ services:
       NATS_URL:             nats://nats:4222
       QDRANT_URL:           http://qdrant:6333
       JWT_SECRET:           dev_jwt_secret_change_in_prod
-      DEFAULT_LLM_PROVIDER: ${DEFAULT_LLM_PROVIDER:-anthropic}
-      DEFAULT_LLM_MODEL:    ${DEFAULT_LLM_MODEL:-claude-sonnet-4-6}
+      DEFAULT_LLM_PROVIDER: ${DEFAULT_LLM_PROVIDER:-ollama}
+      DEFAULT_LLM_MODEL:    ${DEFAULT_LLM_MODEL:-qwen3-coder:30b-a3b}
+      OLLAMA_BASE_URL:      ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL:         ${OLLAMA_MODEL:-qwen3-coder:30b-a3b}
       ANTHROPIC_API_KEY:    ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY:       ${OPENAI_API_KEY:-}
       GEMINI_API_KEY:       ${GEMINI_API_KEY:-}
@@ -181,6 +183,8 @@ services:
       APP_ENV:              development
     ports:
       - "8001:8001"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - artifact_data:/app/data/artifacts
     healthcheck:
@@ -246,8 +250,10 @@ services:
       NATS_URL:             nats://nats:4222
       QDRANT_URL:           http://qdrant:6333
       JWT_SECRET:           dev_jwt_secret_change_in_prod
-      DEFAULT_LLM_PROVIDER: ${DEFAULT_LLM_PROVIDER:-anthropic}
-      DEFAULT_LLM_MODEL:    ${DEFAULT_LLM_MODEL:-claude-sonnet-4-6}
+      DEFAULT_LLM_PROVIDER: ${DEFAULT_LLM_PROVIDER:-ollama}
+      DEFAULT_LLM_MODEL:    ${DEFAULT_LLM_MODEL:-qwen3-coder:30b-a3b}
+      OLLAMA_BASE_URL:      ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL:         ${OLLAMA_MODEL:-qwen3-coder:30b-a3b}
       ANTHROPIC_API_KEY:    ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY:       ${OPENAI_API_KEY:-}
       GEMINI_API_KEY:       ${GEMINI_API_KEY:-}
