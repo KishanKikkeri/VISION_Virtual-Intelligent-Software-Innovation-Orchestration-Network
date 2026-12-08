@@ -12,3 +12,4 @@
 - Plugins run in `NONE` (in-process) or `PROCESS` (subprocess JSON IPC) mode via `dispatch_hook_sandboxed(...)`.
 - For OS/container isolation, use `ContainerSandboxRunner` (`services/integration/plugin_sdk/sandbox/sandbox_container.py`).
 - Request only the minimal permissions required; undeclared capability access raises `SandboxPermissionError`.
+

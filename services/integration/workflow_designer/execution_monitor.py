@@ -110,3 +110,4 @@ def inspect_checkpointer_overlay(
     """Build an execution overlay directly from a LangGraph checkpointer (MemorySaver / PostgresSaver)."""
     trace = replay_engine.build_trace_from_checkpoints(checkpointer, config)
     return build_execution_overlay(workflow, trace, all_nodes=all_nodes, step_index=step_index)
+

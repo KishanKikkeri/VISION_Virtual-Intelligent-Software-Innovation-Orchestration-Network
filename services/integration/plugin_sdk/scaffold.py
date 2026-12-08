@@ -71,3 +71,4 @@ def validate_plugin_zip(zip_path: Path) -> List[str]:
     if not has_manifest:
         errors.append("Archive is missing manifest.json")
     return errors
+

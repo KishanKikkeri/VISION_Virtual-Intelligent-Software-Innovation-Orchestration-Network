@@ -15,3 +15,4 @@ This roadmap covers longer-term engineering objectives beyond the M5.1/M5.2 rele
 | M6.7 | Plugin ecosystem & developer docs | Plugin scaffolding CLI, strict bundle validation, and developer SDK guides |
 | M6.8 | Performance benchmarking & scalability | Concurrency/throughput baselines and CI regression thresholds |
 | M6.9 | Operational automation | Automated backup/restore verification, zero-downtime migration checks, and Helm/Compose smoke tests |
+
