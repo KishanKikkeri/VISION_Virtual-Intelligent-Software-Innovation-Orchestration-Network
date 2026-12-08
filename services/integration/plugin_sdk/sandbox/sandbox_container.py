@@ -15,7 +15,10 @@ import tempfile
 from pathlib import Path
 from typing import Any, List, Optional
 
+from services.integration.plugin_sdk.plugin_models import HookType, PluginRecord
+from services.integration.plugin_sdk.plugin_runtime import PluginContext
 from services.integration.plugin_sdk.sandbox import sandbox_ipc, sandbox_limits
+from services.integration.plugin_sdk.sandbox.sandbox_context import build_context_payload
 from services.integration.plugin_sdk.sandbox.sandbox_models import (
     SandboxPolicy,
     SandboxRequest,
@@ -64,8 +67,27 @@ def build_docker_command(
 class ContainerSandboxRunner:
     """Executes a plugin inside an isolated Docker container."""
 
-    def __init__(self, image: str = "vision-plugin-sandbox:latest") -> None:
+    def __init__(self, image: str = "vision-plugin-sandbox:latest", plugins_dir: str = "") -> None:
         self.image = image
+        self.plugins_dir = plugins_dir
+
+    def run(
+        self,
+        record: PluginRecord,
+        hook: HookType,
+        base_context: PluginContext,
+        policy: SandboxPolicy,
+        **kwargs: Any,
+    ) -> SandboxResult:
+        request = SandboxRequest(
+            plugin_id=record.manifest.id,
+            hook=hook.value,
+            plugins_dir=self.plugins_dir,
+            kwargs=kwargs,
+            context=build_context_payload(base_context, policy),
+            limits=policy.limits,
+        )
+        return self.execute(request, policy, manifest=record.manifest)
 
     def execute(
         self,

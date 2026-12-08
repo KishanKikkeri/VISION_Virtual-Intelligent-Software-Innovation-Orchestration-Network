@@ -25,6 +25,7 @@ from infrastructure.database.repositories import ArtifactRepository, AuditReposi
 from infrastructure.messaging.nats_client import init_nats
 from infrastructure.monitoring.telemetry import configure_telemetry
 from infrastructure.storage.base import get_storage, init_storage
+from services.integration.api.auth import configure_auth_persistence, router as auth_router
 from services.integration.api.events import run_validation_and_publish, setup_platform_visibility_subscriptions
 from services.integration.api.routes import router
 from services.integration.startup import run_startup_checks
@@ -37,6 +38,7 @@ settings = get_settings()
 async def lifespan(app: FastAPI):
     configure_telemetry(metrics_port=9113)
     await init_db()
+    configure_auth_persistence(settings.database_url)
 
     nats_client = None
     try:
@@ -89,6 +91,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="AASC Platform Integration Service", version="1.0.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 app.include_router(router)
+app.include_router(auth_router)
 
 # Developer Experience — web-based workflow explorer (searchable graphs +
 # execution traces + architecture/dependency dashboard). Static, no build

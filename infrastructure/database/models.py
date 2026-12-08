@@ -772,3 +772,11 @@ class DependencyCheck(Base):
     passed:     Mapped[bool]     = mapped_column(Boolean, nullable=False, default=False)
     missing:    Mapped[Dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+from infrastructure.database.auth_models import (  # noqa: E402, F401
+    AuthAuditRecord,
+    AuthRefreshSession,
+    AuthRevokedToken,
+    ProjectMember,
+)

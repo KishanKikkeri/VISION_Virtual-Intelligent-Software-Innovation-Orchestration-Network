@@ -19,6 +19,7 @@ import pytest
 
 from scripts.ops.verify_ops import (
     verify_alembic_graph,
+    verify_alembic_upgrade,
     verify_backup_restore,
     verify_deployment_manifests,
 )
@@ -124,6 +125,8 @@ class TestM69OperationalAutomation:
     def test_backup_restore_alembic_and_manifests(self):
         assert verify_backup_restore() is True
         heads = verify_alembic_graph(REPO_ROOT)
-        assert heads == ["0014_plugin_sandboxing"]
+        assert heads == ["0015_m5_2_auth_sessions_and_sharing"]
+        applied = verify_alembic_upgrade(REPO_ROOT)
+        assert applied == "0015_m5_2_auth_sessions_and_sharing"
         manifests = verify_deployment_manifests(REPO_ROOT)
         assert all(manifests.values()), f"Missing manifests: {manifests}"

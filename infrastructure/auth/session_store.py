@@ -3,21 +3,19 @@ infrastructure/auth/session_store.py
 ====================================
 M5.2 — Session & Token Lifecycle Management.
 
-Tracks issued refresh-token families and revoked token IDs (JTIs) so:
-  - Refresh tokens are single-use (rotated on each `/auth/refresh` call).
-  - Reusing an already-rotated or revoked refresh token revokes the entire
-    token family (theft / replay detection).
-  - Logout invalidates both the current access token JTI and the refresh
-    token family.
+Supports both durable SQLAlchemy persistence (``configure_engine`` / ``engine=``)
+and in-memory storage when no database engine is bound.
 """
 from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Dict, Optional, Set
+from typing import Any, Dict, Optional, Set
 
 from fastapi import HTTPException, status
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
 
 from infrastructure.auth.jwt_auth import (
     TokenPair,
@@ -25,6 +23,7 @@ from infrastructure.auth.jwt_auth import (
     create_token_pair,
     decode_token,
 )
+from infrastructure.database.auth_models import AuthRefreshSession, AuthRevokedToken
 
 
 @dataclass
@@ -40,12 +39,16 @@ class RefreshSessionRecord:
 
 
 class SessionStore:
-    """In-memory session and token-revocation store."""
+    """Session and token-revocation store (DB-backed when engine is configured)."""
 
-    def __init__(self) -> None:
+    def __init__(self, engine: Optional[Any] = None) -> None:
+        self._engine = engine
         self._refresh_tokens: Dict[str, RefreshSessionRecord] = {}
         self._revoked_access_jtis: Set[str] = set()
         self._revoked_families: Set[str] = set()
+
+    def configure_engine(self, engine: Optional[Any]) -> None:
+        self._engine = engine
 
     def issue_session(self, user_id: str, role: str, *, family_id: Optional[str] = None) -> TokenPair:
         """Create a new TokenPair and register its refresh token in the store."""
@@ -53,6 +56,22 @@ class SessionStore:
         refresh_payload = decode_token(pair.refresh_token)
         jti = refresh_payload.jti or str(uuid.uuid4())
         fam = family_id or str(uuid.uuid4())
+
+        if self._engine is not None:
+            with Session(self._engine) as db:
+                db.add(
+                    AuthRefreshSession(
+                        jti=jti,
+                        family_id=fam,
+                        user_id=user_id,
+                        role=role,
+                        expires_at=refresh_payload.exp,
+                        revoked=False,
+                    )
+                )
+                db.commit()
+            return pair
+
         self._refresh_tokens[jti] = RefreshSessionRecord(
             jti=jti,
             family_id=fam,
@@ -63,17 +82,39 @@ class SessionStore:
         return pair
 
     def is_access_revoked(self, payload: TokenPayload) -> bool:
-        return bool(payload.jti and payload.jti in self._revoked_access_jtis)
+        if not payload.jti:
+            return False
+        if self._engine is not None:
+            with Session(self._engine) as db:
+                row = db.get(AuthRevokedToken, payload.jti)
+                return row is not None
+        return payload.jti in self._revoked_access_jtis
 
     def revoke_access_token(self, token: str) -> None:
         try:
             payload = decode_token(token)
         except HTTPException:
             return
-        if payload.jti:
-            self._revoked_access_jtis.add(payload.jti)
+        if not payload.jti:
+            return
+        if self._engine is not None:
+            with Session(self._engine) as db:
+                if db.get(AuthRevokedToken, payload.jti) is None:
+                    db.add(AuthRevokedToken(jti=payload.jti, user_id=payload.sub))
+                    db.commit()
+            return
+        self._revoked_access_jtis.add(payload.jti)
 
     def revoke_family(self, family_id: str) -> None:
+        if self._engine is not None:
+            with Session(self._engine) as db:
+                db.execute(
+                    update(AuthRefreshSession)
+                    .where(AuthRefreshSession.family_id == family_id)
+                    .values(revoked=True)
+                )
+                db.commit()
+            return
         self._revoked_families.add(family_id)
         for rec in self._refresh_tokens.values():
             if rec.family_id == family_id:
@@ -81,6 +122,20 @@ class SessionStore:
 
     def revoke_all_for_user(self, user_id: str) -> int:
         """Invalidate all refresh sessions belonging to ``user_id``."""
+        if self._engine is not None:
+            with Session(self._engine) as db:
+                rows = db.scalars(
+                    select(AuthRefreshSession).where(
+                        AuthRefreshSession.user_id == user_id,
+                        AuthRefreshSession.revoked.is_(False),
+                    )
+                ).all()
+                count = len(rows)
+                for row in rows:
+                    row.revoked = True
+                db.commit()
+                return count
+
         count = 0
         for rec in self._refresh_tokens.values():
             if rec.user_id == user_id and not rec.revoked:
@@ -90,11 +145,7 @@ class SessionStore:
         return count
 
     def rotate_refresh_token(self, refresh_token: str) -> TokenPair:
-        """Validate ``refresh_token``, revoke it, and issue a fresh TokenPair.
-
-        Raises 401 if the token is not a refresh token, is unknown, or was
-        already revoked/rotated (in which case the entire family is revoked).
-        """
+        """Validate ``refresh_token``, revoke it, and issue a fresh TokenPair."""
         payload = decode_token(refresh_token)
         if payload.type != "refresh":
             raise HTTPException(
@@ -102,7 +153,56 @@ class SessionStore:
                 detail="Expected refresh token",
             )
         jti = payload.jti
-        rec = self._refresh_tokens.get(jti) if jti else None
+        if not jti:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Refresh session not found or expired",
+            )
+
+        if self._engine is not None:
+            with Session(self._engine) as db:
+                rec = db.get(AuthRefreshSession, jti)
+                if rec is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="Refresh session not found or expired",
+                    )
+                family_revoked = db.scalar(
+                    select(AuthRefreshSession.jti).where(
+                        AuthRefreshSession.family_id == rec.family_id,
+                        AuthRefreshSession.revoked.is_(True),
+                        AuthRefreshSession.replaced_by.is_(None),
+                    )
+                )
+                if rec.revoked or family_revoked is not None:
+                    db.execute(
+                        update(AuthRefreshSession)
+                        .where(AuthRefreshSession.family_id == rec.family_id)
+                        .values(revoked=True)
+                    )
+                    db.commit()
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="Refresh token revoked or reused; session invalidated",
+                    )
+                rec.revoked = True
+                family_id = rec.family_id
+                user_id = rec.user_id
+                role = rec.role
+                db.commit()
+
+            new_pair = self.issue_session(user_id, role, family_id=family_id)
+            new_refresh_payload = decode_token(new_pair.refresh_token)
+            with Session(self._engine) as db:
+                db.execute(
+                    update(AuthRefreshSession)
+                    .where(AuthRefreshSession.jti == jti)
+                    .values(replaced_by=new_refresh_payload.jti)
+                )
+                db.commit()
+            return new_pair
+
+        rec = self._refresh_tokens.get(jti)
         if rec is None:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -110,7 +210,6 @@ class SessionStore:
             )
 
         if rec.revoked or rec.family_id in self._revoked_families:
-            # Reuse detected: revoke the entire family to contain compromise
             self.revoke_family(rec.family_id)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -130,12 +229,23 @@ class SessionStore:
         if refresh_token:
             try:
                 payload = decode_token(refresh_token)
-                rec = self._refresh_tokens.get(payload.jti or "")
-                if rec is not None:
-                    self.revoke_family(rec.family_id)
+                jti = payload.jti or ""
+                if self._engine is not None:
+                    with Session(self._engine) as db:
+                        rec = db.get(AuthRefreshSession, jti)
+                        if rec is not None:
+                            db.execute(
+                                update(AuthRefreshSession)
+                                .where(AuthRefreshSession.family_id == rec.family_id)
+                                .values(revoked=True, replaced_by=None)
+                            )
+                            db.commit()
+                else:
+                    rec = self._refresh_tokens.get(jti)
+                    if rec is not None:
+                        self.revoke_family(rec.family_id)
             except HTTPException:
                 pass
 
 
 default_session_store = SessionStore()
-

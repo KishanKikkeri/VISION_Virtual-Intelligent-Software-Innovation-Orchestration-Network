@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional
 from services.integration.plugin_sdk.plugin_models import HookExecutionResult, HookType, PluginRecord
 from services.integration.plugin_sdk.plugin_runtime import PluginContext
 from services.integration.plugin_sdk.sandbox import sandbox_ipc, sandbox_monitor
+from services.integration.plugin_sdk.sandbox.sandbox_container import ContainerSandboxRunner
 from services.integration.plugin_sdk.sandbox.sandbox_context import build_context_payload, build_none_mode_context
 from services.integration.plugin_sdk.sandbox.sandbox_limits import build_preexec_fn, truncate_output
 from services.integration.plugin_sdk.sandbox.sandbox_models import (
@@ -158,10 +159,14 @@ class SandboxManager:
         self.monitor = monitor or sandbox_monitor.SandboxMonitor()
         self._none_runner = NoneSandboxRunner()
         self._process_runner = ProcessSandboxRunner(plugins_dir)
+        self._container_runner = ContainerSandboxRunner(plugins_dir=plugins_dir)
 
     def execute(self, record: PluginRecord, module: Any, hook: HookType, base_context: PluginContext,
                 policy: SandboxPolicy, **kwargs: Any) -> SandboxResult:
-        if policy.execution_mode == ExecutionPolicy.PROCESS:
+        if policy.use_container:
+            self._container_runner.image = policy.container_image
+            result = self._container_runner.run(record, hook, base_context, policy, **kwargs)
+        elif policy.execution_mode == ExecutionPolicy.PROCESS:
             result = self._process_runner.run(record, hook, base_context, policy, **kwargs)
         else:
             result = self._none_runner.run(record, module, hook, base_context, policy, **kwargs)

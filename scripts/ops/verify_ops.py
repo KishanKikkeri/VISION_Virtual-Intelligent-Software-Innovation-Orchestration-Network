@@ -8,8 +8,11 @@ M6.9 — Operational Automation Checks:
 """
 from __future__ import annotations
 
+import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Dict, List
@@ -51,6 +54,35 @@ def verify_alembic_graph(repo_root: Path) -> List[str]:
     return list(script.get_heads())
 
 
+def verify_alembic_upgrade(repo_root: Path) -> str:
+    """Run ``alembic upgrade head`` against a fresh temporary SQLite database.
+
+    Returns the applied revision ID recorded in ``alembic_version``.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "fresh_alembic.db"
+        env = os.environ.copy()
+        env["DATABASE_URL"] = f"sqlite+aiosqlite:///{db_path.as_posix()}"
+        env.setdefault("JWT_SECRET", "ops-verify-alembic-secret-32-chars")
+        proc = subprocess.run(
+            [sys.executable, "-m", "alembic", "upgrade", "head"],
+            cwd=str(repo_root),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"alembic upgrade head failed:\n{proc.stdout}\n{proc.stderr}")
+
+        conn = sqlite3.connect(db_path)
+        row = conn.execute("SELECT version_num FROM alembic_version").fetchone()
+        conn.close()
+        if not row:
+            raise RuntimeError("alembic_version table is empty after upgrade head")
+        return str(row[0])
+
+
 def verify_deployment_manifests(repo_root: Path) -> Dict[str, bool]:
     """Check presence of core Docker Compose, Kubernetes, and Helm manifests."""
     required = {
@@ -62,3 +94,4 @@ def verify_deployment_manifests(repo_root: Path) -> Dict[str, bool]:
         "ops_runbook": repo_root / "docs/operations/operations_runbook.md",
     }
     return {name: path.exists() and path.stat().st_size > 0 for name, path in required.items()}
+

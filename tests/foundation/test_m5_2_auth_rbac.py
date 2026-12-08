@@ -233,3 +233,67 @@ class TestRBACProjectIsolationAndApprovalGates:
         assert ok.status_code == 200
         assert ok.json()["status"] == "executed"
 
+
+class TestIntegrationServiceMountAndDurability:
+    def test_integration_service_mounts_auth_router(self):
+        from services.integration.main import app as integration_app
+
+        real_client = TestClient(integration_app)
+        reg = real_client.post(
+            "/auth/register",
+            json={"email": "real@example.com", "password": "StrongPassword!123"},
+        )
+        assert reg.status_code == 201
+        tok = reg.json()["access_token"]
+        me = real_client.get("/auth/me", headers={"Authorization": f"Bearer {tok}"})
+        assert me.status_code == 200
+        assert me.json()["email"] == "real@example.com"
+
+    def test_durable_sqlite_persistence_across_store_restarts(self, tmp_path):
+        from sqlalchemy import create_engine
+
+        from infrastructure.auth.audit import AuthAuditLog
+        from infrastructure.auth.jwt_auth import decode_token
+        from infrastructure.auth.session_store import SessionStore
+        from infrastructure.database.connection import Base
+        import infrastructure.database.models  # noqa: F401
+        from services.integration.api.auth import IdentityStore, configure_auth_persistence
+
+        db_path = tmp_path / "auth_durable.db"
+        engine = create_engine(f"sqlite:///{db_path.as_posix()}", future=True)
+        Base.metadata.create_all(engine)
+        configure_auth_persistence(engine)
+
+        try:
+            u1 = default_identity_store.create_user("persist1@example.com", "StrongPass!123", role=Role.DEVELOPER.value)
+            u2 = default_identity_store.create_user("persist2@example.com", "StrongPass!123", role=Role.DEVELOPER.value)
+            default_identity_store.register_project("proj-durable", owner_id=u1.id)
+            default_identity_store.set_project_member("proj-durable", u2.id, "editor")
+
+            pair1 = default_session_store.issue_session(u1.id, u1.role)
+            pair2 = default_session_store.rotate_refresh_token(pair1.refresh_token)
+            default_session_store.revoke_access_token(pair1.access_token)
+            default_auth_audit.record("auth.durable.probe", "success", user_id=u1.id)
+
+            # Simulate process restart with brand-new store instances bound to the same DB
+            restarted_identity = IdentityStore(engine=engine)
+            restarted_sessions = SessionStore(engine=engine)
+            restarted_audit = AuthAuditLog(engine=engine)
+
+            assert restarted_identity.get_by_email("persist1@example.com") is not None
+            proj = restarted_identity.get_project("proj-durable")
+            assert proj is not None and proj["member_roles"][u2.id] == "editor"
+
+            assert restarted_sessions.is_access_revoked(decode_token(pair1.access_token)) is True
+            with pytest.raises(Exception):
+                restarted_sessions.rotate_refresh_token(pair1.refresh_token)
+            # Reuse above must have invalidated pair2 across the durable store too
+            with pytest.raises(Exception):
+                restarted_sessions.rotate_refresh_token(pair2.refresh_token)
+
+            events = restarted_audit.list_events(user_id=u1.id)
+            assert any(e.event_type == "auth.durable.probe" for e in events)
+        finally:
+            configure_auth_persistence(None)
+            engine.dispose()
+

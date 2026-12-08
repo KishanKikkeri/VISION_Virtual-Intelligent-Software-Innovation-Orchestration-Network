@@ -12,8 +12,12 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
 
 from infrastructure.auth.audit import default_auth_audit
+from infrastructure.database.auth_models import ProjectMember
+from infrastructure.database.models import Project, User
 from infrastructure.auth.jwt_auth import (
     LoginRequest,
     RegisterRequest,
@@ -51,11 +55,15 @@ class UserRecord:
     is_active: bool = True
 
 
-class InMemoryIdentityStore:
-    def __init__(self) -> None:
+class IdentityStore:
+    def __init__(self, engine: Optional[Any] = None) -> None:
+        self._engine = engine
         self._users_by_email: Dict[str, UserRecord] = {}
         self._users_by_id: Dict[str, UserRecord] = {}
         self._projects: Dict[str, Dict[str, Any]] = {}
+
+    def configure_engine(self, engine: Optional[Any]) -> None:
+        self._engine = engine
 
     def create_user(
         self,
@@ -65,6 +73,29 @@ class InMemoryIdentityStore:
         role: str = Role.DEVELOPER.value,
     ) -> UserRecord:
         norm_email = email.strip().lower()
+        if self._engine is not None:
+            with Session(self._engine) as db:
+                existing = db.scalar(select(User).where(User.email == norm_email))
+                if existing is not None:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Email already registered",
+                    )
+                uid = str(uuid.uuid4())
+                pw_hash = hash_password(password)
+                db.add(
+                    User(
+                        id=uid,
+                        email=norm_email,
+                        password_hash=pw_hash,
+                        full_name=full_name,
+                        role=role,
+                        is_active=True,
+                    )
+                )
+                db.commit()
+                return UserRecord(id=uid, email=norm_email, password_hash=pw_hash, full_name=full_name, role=role)
+
         if norm_email in self._users_by_email:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -82,12 +113,62 @@ class InMemoryIdentityStore:
         return rec
 
     def get_by_email(self, email: str) -> Optional[UserRecord]:
-        return self._users_by_email.get(email.strip().lower())
+        norm_email = email.strip().lower()
+        if self._engine is not None:
+            with Session(self._engine) as db:
+                u = db.scalar(select(User).where(User.email == norm_email))
+                if u is None:
+                    return None
+                return UserRecord(
+                    id=u.id,
+                    email=u.email,
+                    password_hash=u.password_hash,
+                    full_name=u.full_name,
+                    role=u.role,
+                    is_active=u.is_active,
+                )
+        return self._users_by_email.get(norm_email)
 
     def get_by_id(self, user_id: str) -> Optional[UserRecord]:
+        if self._engine is not None:
+            with Session(self._engine) as db:
+                u = db.get(User, user_id)
+                if u is None:
+                    return None
+                return UserRecord(
+                    id=u.id,
+                    email=u.email,
+                    password_hash=u.password_hash,
+                    full_name=u.full_name,
+                    role=u.role,
+                    is_active=u.is_active,
+                )
         return self._users_by_id.get(user_id)
 
     def register_project(self, project_id: str, owner_id: str, members: Optional[List[str]] = None) -> None:
+        if self._engine is not None:
+            with Session(self._engine) as db:
+                if db.get(Project, project_id) is None:
+                    db.add(
+                        Project(
+                            id=project_id,
+                            name=project_id,
+                            description=f"Project {project_id}",
+                            owner_id=owner_id,
+                        )
+                    )
+                for mid in (members or []):
+                    exists = db.scalar(
+                        select(ProjectMember).where(
+                            ProjectMember.project_id == project_id,
+                            ProjectMember.user_id == mid,
+                        )
+                    )
+                    if exists is None:
+                        db.add(ProjectMember(project_id=project_id, user_id=mid, project_role="editor"))
+                db.commit()
+            return
+
         member_roles = {m: "editor" for m in (members or [])}
         member_roles[owner_id] = "owner"
         self._projects[project_id] = {
@@ -98,16 +179,53 @@ class InMemoryIdentityStore:
         }
 
     def set_project_member(self, project_id: str, user_id: str, project_role: str = "editor") -> Dict[str, Any]:
+        if project_role not in {"owner", "editor", "viewer"}:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Invalid project role")
+
+        if self._engine is not None:
+            with Session(self._engine) as db:
+                proj = db.get(Project, project_id)
+                if proj is None:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+                existing = db.scalar(
+                    select(ProjectMember).where(
+                        ProjectMember.project_id == project_id,
+                        ProjectMember.user_id == user_id,
+                    )
+                )
+                if existing is not None:
+                    existing.project_role = project_role
+                else:
+                    db.add(ProjectMember(project_id=project_id, user_id=user_id, project_role=project_role))
+                db.commit()
+            return self.get_project(project_id)  # type: ignore[return-value]
+
         proj = self._projects.get(project_id)
         if proj is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
-        if project_role not in {"owner", "editor", "viewer"}:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Invalid project role")
         proj["member_roles"][user_id] = project_role
         proj["members"] = list(proj["member_roles"].keys())
         return proj
 
     def remove_project_member(self, project_id: str, user_id: str) -> Dict[str, Any]:
+        if self._engine is not None:
+            with Session(self._engine) as db:
+                proj = db.get(Project, project_id)
+                if proj is None:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+                if user_id == proj.owner_id:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot remove project owner")
+                existing = db.scalar(
+                    select(ProjectMember).where(
+                        ProjectMember.project_id == project_id,
+                        ProjectMember.user_id == user_id,
+                    )
+                )
+                if existing is not None:
+                    db.delete(existing)
+                    db.commit()
+            return self.get_project(project_id)  # type: ignore[return-value]
+
         proj = self._projects.get(project_id)
         if proj is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
@@ -118,6 +236,20 @@ class InMemoryIdentityStore:
         return proj
 
     def get_project(self, project_id: str) -> Optional[Dict[str, Any]]:
+        if self._engine is not None:
+            with Session(self._engine) as db:
+                proj = db.get(Project, project_id)
+                if proj is None:
+                    return None
+                rows = db.scalars(select(ProjectMember).where(ProjectMember.project_id == project_id)).all()
+                member_roles = {r.user_id: r.project_role for r in rows}
+                member_roles[proj.owner_id] = "owner"
+                return {
+                    "project_id": proj.id,
+                    "owner_id": proj.owner_id,
+                    "members": list(member_roles.keys()),
+                    "member_roles": member_roles,
+                }
         return self._projects.get(project_id)
 
     def clear(self) -> None:
@@ -126,7 +258,23 @@ class InMemoryIdentityStore:
         self._projects.clear()
 
 
-default_identity_store = InMemoryIdentityStore()
+InMemoryIdentityStore = IdentityStore
+default_identity_store = IdentityStore()
+
+
+def configure_auth_persistence(sync_url_or_engine: Optional[Any]) -> Optional[Any]:
+    """Bind a SQLAlchemy sync engine (or URL) to auth identity, session, and audit stores."""
+    if sync_url_or_engine is None:
+        engine = None
+    elif isinstance(sync_url_or_engine, str):
+        sync_url = sync_url_or_engine.replace("+asyncpg", "").replace("+aiosqlite", "")
+        engine = create_engine(sync_url, future=True)
+    else:
+        engine = sync_url_or_engine
+    default_identity_store.configure_engine(engine)
+    default_session_store.configure_engine(engine)
+    default_auth_audit.configure_engine(engine)
+    return engine
 
 
 # ── Request / Response schemas ────────────────────────────────────────────────

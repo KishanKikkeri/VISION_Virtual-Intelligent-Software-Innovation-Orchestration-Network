@@ -205,3 +205,32 @@ class TestM63ContainerSandbox:
             res_to = runner.execute(req, policy)
         assert res_to.success is False
         assert res_to.timed_out is True
+
+    def test_sandbox_manager_dispatches_container_mode(self):
+        from services.integration.plugin_sdk.plugin_models import HookType, PluginManifest, PluginRecord
+        from services.integration.plugin_sdk.plugin_runtime import PluginContext
+        from services.integration.plugin_sdk.sandbox.sandbox_runtime import SandboxManager
+
+        manifest = PluginManifest(id="hello", name="Hello", version="0.1.0", author="vision", entrypoint="plugin:on_load")
+        record = PluginRecord(manifest=manifest)
+        policy = SandboxPolicy(plugin_id="hello", use_container=True, container_image="vision-sandbox:test")
+        manager = SandboxManager(plugins_dir="/tmp/plugins")
+
+        def _fake_run(cmd, **kwargs):
+            assert "vision-sandbox:test" in cmd
+            vol_arg = cmd[cmd.index("-v") + 1]
+            ipc_dir = Path(vol_arg.split(":/ipc")[0])
+            sandbox_ipc.write_result(
+                ipc_dir / "result.json",
+                SandboxResult(plugin_id="hello", hook="startup", success=True, result={"via": "container"}),
+            )
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with (
+            patch("services.integration.plugin_sdk.sandbox.sandbox_container.docker_available", return_value=True),
+            patch("services.integration.plugin_sdk.sandbox.sandbox_container.subprocess.run", side_effect=_fake_run),
+        ):
+            res = manager.execute(record, None, HookType.STARTUP, PluginContext(), policy)
+
+        assert res.success is True
+        assert res.result == {"via": "container"}

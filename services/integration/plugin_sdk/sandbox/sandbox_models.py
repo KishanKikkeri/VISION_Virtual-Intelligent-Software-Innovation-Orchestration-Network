@@ -86,6 +86,8 @@ class SandboxPolicy(BaseModel):
     not re-derived at every dispatch."""
     plugin_id: str
     execution_mode: ExecutionPolicy = ExecutionPolicy.NONE
+    use_container: bool = False
+    container_image: str = "vision-plugin-sandbox:latest"
     allowed_permissions: List[Permission] = Field(default_factory=list)
     limits: SandboxLimits = Field(default_factory=SandboxLimits)
     updated_at: str = Field(default_factory=_now_iso)
