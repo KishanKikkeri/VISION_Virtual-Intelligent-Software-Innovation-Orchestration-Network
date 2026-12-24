@@ -114,3 +114,6 @@ class OllamaProvider:
                 if i == max_retries - 1:
                     raise
                 await asyncio.sleep(5 * (2**i))
+
+    async def aclose(self) -> None:
+        await self._http.aclose()

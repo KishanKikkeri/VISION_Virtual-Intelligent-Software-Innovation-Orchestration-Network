@@ -1,0 +1,42 @@
+name: Manager delivery
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Ollama model to run on the worker
+        type: choice
+        options: ['qwen2.5-coder:0.5b', 'qwen3-coder:30b']
+        default: 'qwen2.5-coder:0.5b'
+permissions:
+  contents: read
+jobs:
+  staging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      OLLAMA_MODEL: ${{ inputs.model || 'qwen2.5-coder:0.5b' }}
+      OLLAMA_BASE_URL: http://127.0.0.1:11434
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements-dev.txt playwright
+      - name: Start local inference
+        run: |
+          docker run -d --name inference -e OLLAMA_CONTEXT_LENGTH=2048 -p 127.0.0.1:11434:11434 ollama/ollama
+          curl --retry 20 --retry-all-errors --retry-delay 2 -fsS "$OLLAMA_BASE_URL/api/tags"
+          docker exec inference ollama pull "$OLLAMA_MODEL" > /tmp/model.log 2>&1 || { tail -c 500 /tmp/model.log; exit 1; }
+      - name: Generate, test, approve, stage and exercise repository
+        run: python scripts/ops/prove_delivery.py "$RUNNER_TEMP/delivery"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: delivery-proof
+          path: ${{ runner.temp }}/delivery/
+          if-no-files-found: error

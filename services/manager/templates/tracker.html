@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+body{font:17px/1.5 system-ui;background:#f4f3eb;color:#18352f;margin:8vh auto;width:min(90%,760px)}
+small{font-weight:700;letter-spacing:.18em;color:#686543}h1{font-size:clamp(30px,6vw,56px);line-height:1.1}
+form,li{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+input,button,select{font:inherit;padding:12px;border-radius:8px;border:1px solid #98ada7}
+button{background:#154f42;color:white;cursor:pointer}li button{background:white;color:#18352f}
+input[type=text],span{flex:1;min-width:140px;overflow-wrap:anywhere}
+ul{padding:0}li{border-bottom:1px solid #98ada7;padding:18px 0}
+input:checked+span{text-decoration:line-through;color:#667873}
+</style>
+<small>WORKSPACE / 01</small>
+<h1>__TITLE__</h1>
+<form><input type="text" maxlength="180" aria-label="New item" placeholder="__ITEM__" required>
+<select aria-label="Category">__OPTIONS__</select><button>Add</button></form>
+<p role="status"></p><ul></ul>
+<script>
+const form=document.querySelector('form'), list=document.querySelector('ul')
+const key='tracker:__ID__'
+let rows=JSON.parse(localStorage.getItem(key)||'[]')
+function render(){
+  localStorage.setItem(key,JSON.stringify(rows))
+  list.replaceChildren()
+  document.querySelector('[role=status]').textContent=rows.filter(row=>!row.done).length+' open'
+  rows.forEach((row,i)=>{
+    const li=document.createElement('li'), check=document.createElement('input')
+    check.type='checkbox'
+    check.checked=row.done
+    check.setAttribute('aria-label','Complete '+row.name)
+    check.onchange=()=>{row.done=check.checked;render()}
+    const label=document.createElement('span'), remove=document.createElement('button')
+    label.textContent=row.name+' · '+row.category
+    remove.textContent='Remove'
+    remove.onclick=()=>{rows.splice(i,1);render()}
+    li.append(check,label,remove)
+    list.append(li)
+  })
+}
+form.onsubmit=e=>{
+  e.preventDefault()
+  const name=form.elements[0].value.trim()
+  if(name){rows.push({name,category:form.elements[1].value,done:false});form.reset();render()}
+}
+render()
+</script>
+</html>
