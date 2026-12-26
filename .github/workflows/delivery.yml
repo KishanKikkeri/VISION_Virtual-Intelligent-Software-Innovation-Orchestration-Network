@@ -18,6 +18,7 @@ jobs:
     timeout-minutes: 20
     env:
       OLLAMA_MODEL: ${{ inputs.model || 'qwen2.5-coder:0.5b' }}
+      VISION_DESIGN_NATS: nats://127.0.0.1:4222
       OLLAMA_BASE_URL: http://127.0.0.1:11434
       PYTHONPATH: ${{ github.workspace }}
     steps:
@@ -30,11 +31,25 @@ jobs:
       - run: pip install -r requirements-dev.txt playwright
       - name: Start local inference
         run: |
+          docker run -d --name broker -p 127.0.0.1:4222:4222 nats:2-alpine
           docker run -d --name inference -e OLLAMA_CONTEXT_LENGTH=2048 -p 127.0.0.1:11434:11434 ollama/ollama
           curl --retry 20 --retry-all-errors --retry-delay 2 -fsS "$OLLAMA_BASE_URL/api/tags"
           docker exec inference ollama pull "$OLLAMA_MODEL" > /tmp/model.log 2>&1 || { tail -c 500 /tmp/model.log; exit 1; }
       - name: Generate, test, approve, stage and exercise repository
         run: python scripts/ops/prove_delivery.py "$RUNNER_TEMP/delivery"
+      - name: Check 30B capacity and exercise it on capable workers
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          ram=$(awk '/MemTotal/{print int($2/1024/1024)}' /proc/meminfo)
+          disk=$(df -BG --output=avail /var/lib/docker | tail -1 | tr -dc '0-9')
+          echo "Physical RAM ${ram} GiB, free Docker space ${disk} GiB"
+          if (( ram < 22 || disk < 22 )); then
+            echo '::notice::30B validation pending. Requires 22 GiB of RAM and free disk on this CPU profile.'
+            exit 0
+          fi
+          export OLLAMA_MODEL=qwen3-coder:30b
+          docker exec inference ollama pull "$OLLAMA_MODEL" > /tmp/model30.log 2>&1 || { tail -c 500 /tmp/model30.log; exit 1; }
+          python scripts/ops/prove_delivery.py "$RUNNER_TEMP/delivery/large-model"
       - uses: actions/upload-artifact@v4
         with:
           name: delivery-proof

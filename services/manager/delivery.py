@@ -17,6 +17,7 @@ from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
+from typing import Literal
 from urllib.request import urlopen
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -28,10 +29,17 @@ from infrastructure.auth.jwt_auth import decode_token
 from services.manager.graphs import lifecycle as manager
 
 
+class FieldSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    label: str = Field(min_length=1, max_length=50)
+    kind: Literal["text", "number", "date", "email"]
+
+
 class Blueprint(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     title: str = Field(min_length=1, max_length=80)
     item: str = Field(min_length=1, max_length=60)
+    fields: list[FieldSpec] = Field(default_factory=list, max_length=5)
     categories: list[str] = Field(min_length=2, max_length=6)
 
 
@@ -66,8 +74,9 @@ async def design(brief, provider):
         if not model:
             raise RuntimeError("Requested Ollama model is not installed")
     prompt = (
-        "Design a browser tracker for this brief. Return a title, item input hint "
-        "and 2-6 distinct short category names. JSON only. Brief: " + brief
+        "Design a browser record management app for this brief. Return a title, item input hint "
+        "and 2-6 distinct short category names. Add useful extra fields based on the brief, such as quantity for inventory or date for schedules. JSON only. Brief: "
+        + brief
     )
     total = 0
     started = time.monotonic()
@@ -106,11 +115,17 @@ def render(state):
         "OPTIONS": "".join(
             "<option>" + html.escape(c) + "</option>" for c in spec["categories"]
         ),
+        "FIELDS": "".join(
+            f'<label>{html.escape(field.label)} <input data-extra type="{field.kind}" maxlength="160" step="any"></label>'
+            for field in (
+                FieldSpec.model_validate(raw) for raw in spec.get("fields", [])
+            )
+        ),
         "ID": state["project_id"],
     }
     import re
 
-    page = re.sub(r"__(TITLE|ITEM|OPTIONS|ID)__", lambda m: values[m[1]], page)
+    page = re.sub(r"__(TITLE|ITEM|OPTIONS|ID|FIELDS)__", lambda m: values[m[1]], page)
     return {
         "index.html": page,
         "spec.json": json.dumps(spec, indent=2),
@@ -305,6 +320,13 @@ async def deliver(
                 raise PermissionError(
                     "Independent approval of the current digest required"
                 )
+            artifact_key = {
+                "requirements": "brief",
+                "architecture": "spec",
+                "deployment": "revision",
+            }[phase]
+            if digest([state["run_id"], phase, state[artifact_key]]) != approval:
+                raise PermissionError("Reviewed artifact changed")
             routes = {
                 "requirements": manager.route_requirements_approval,
                 "architecture": manager.route_architecture_approval,
@@ -331,7 +353,11 @@ async def deliver(
             raise ValueError("Invalid action")
         if phase == "designing":
             await node(manager.architecture_phase_node)
-            if provider is None:
+            if provider is None and os.getenv("VISION_DESIGN_NATS"):
+                from services.manager.design_worker import remote_design
+
+                result = await remote_design(state["brief"])
+            elif provider is None:
                 settings = get_settings()
                 client = OllamaProvider(settings.ollama_base_url, settings.ollama_model)
                 try:

@@ -16,17 +16,31 @@ input:checked+span{text-decoration:line-through;color:#667873}
 <small>WORKSPACE / 01</small>
 <h1>__TITLE__</h1>
 <form><input type="text" maxlength="180" aria-label="New item" placeholder="__ITEM__" required>
-<select aria-label="Category">__OPTIONS__</select><button>Add</button></form>
-<p role="status"></p><ul></ul>
+<select aria-label="Category">__OPTIONS__</select>__FIELDS__<button>Add</button></form>
+<input type="search" aria-label="Search records" placeholder="Search records"><p role="status"></p><ul></ul>
 <script>
 const form=document.querySelector('form'), list=document.querySelector('ul')
 const key='tracker:__ID__'
+const extra=[...form.querySelectorAll('[data-extra]')]
+const search=document.querySelector('input[type=search]')
+search.oninput=render
 let rows=JSON.parse(localStorage.getItem(key)||'[]')
 function render(){
   localStorage.setItem(key,JSON.stringify(rows))
   list.replaceChildren()
+  document.querySelectorAll('.total').forEach(el=>el.remove())
   document.querySelector('[role=status]').textContent=rows.filter(row=>!row.done).length+' open'
+  const visible=row=>[row.name,row.category,...(row.values||[])].join(' ').toLowerCase().includes(search.value.toLowerCase())
+  extra.forEach((field,i)=>{
+    if(field.type!=='number') return
+    const total=rows.filter(visible).reduce((n,row)=>n+Number(row.values?.[i]||0),0)
+    const summary=document.createElement('p')
+    summary.textContent=field.parentNode.textContent.trim()+' total: '+total.toLocaleString()
+    list.before(summary)
+    summary.className='total'
+  })
   rows.forEach((row,i)=>{
+    if(!visible(row)) return
     const li=document.createElement('li'), check=document.createElement('input')
     check.type='checkbox'
     check.checked=row.done
@@ -34,6 +48,10 @@ function render(){
     check.onchange=()=>{row.done=check.checked;render()}
     const label=document.createElement('span'), remove=document.createElement('button')
     label.textContent=row.name+' · '+row.category
+    extra.forEach((field,index)=>{
+      const value=row.values?.[index]
+      if(value)label.textContent+=' · '+field.parentNode.textContent.trim()+': '+value
+    })
     remove.textContent='Remove'
     remove.onclick=()=>{rows.splice(i,1);render()}
     li.append(check,label,remove)
@@ -43,7 +61,7 @@ function render(){
 form.onsubmit=e=>{
   e.preventDefault()
   const name=form.elements[0].value.trim()
-  if(name){rows.push({name,category:form.elements[1].value,done:false});form.reset();render()}
+  if(name){rows.push({name,values:extra.map(el=>el.value),category:form.elements[1].value,done:false});form.reset();render()}
 }
 render()
 </script>

@@ -1,6 +1,6 @@
 # VISION manager delivery
 
-This Linux single-host profile turns a tracker brief into a browser app with categories, persistent local items, completion and removal. The existing manager nodes handle phase transitions. Ollama supplies a validated blueprint. The renderer accepts data only and generates HTML, a smoke test, documentation and a Git repository. No model-generated shell or Python is executed. The distributed NATS stack is independent of this profile.
+This Linux profile turns a brief into a browser-based record management app with categories, persistent local items, completion and removal. The existing manager nodes handle phase transitions. Ollama supplies a validated blueprint. The renderer accepts data only and generates HTML, a smoke test, documentation and a Git repository. No model-generated shell or Python is executed. The optional NATS worker separates inference from the manager. Blueprints support text, number, date and email fields, search and numeric totals for uses such as stock lists, event schedules and task tracking.
 
 ## Run
 
@@ -27,3 +27,9 @@ Open http://127.0.0.1:8099. Only verified HTML is served. The generated reposito
 Use resume with an administrator token after interruption. The lock excludes simultaneous writers. An interrupted inference may repeat. A failed promotion restores the last stage pointer. After two successful deployments in the same workspace, rollback restores the previous release. Do not edit the worker state manually. Back up the entire directory including revision folders. No external cloud environment is changed.
 
 Run pytest tests/delivery -q for failure drills. The Manager delivery workflow uses disposable identities and a smaller CPU model by default. Its proof.json records phase events, model name, token usage, inference and browser timings. The browser check adds an item, reloads, completes and removes it. The proof is a functional benchmark for one workload. The larger model requires a suitable runner. For a local proof install playwright and Chrome and run PYTHONPATH=. python scripts/ops/prove_delivery.py /tmp/new-vision-proof with a fresh output path and OLLAMA_MODEL set.
+
+### Separate inference workers
+
+Set VISION_DESIGN_NATS on the manager and design workers to the same private NATS broker. Start workers with python -m services.manager.design_worker and set OLLAMA_MODEL and OLLAMA_BASE_URL on each worker. Use a dedicated TLS broker with authenticated identities, subject ACLs and protected reply inboxes outside loopback. Briefs are sent to the broker. Keep signing credentials, approval tokens and repository access off workers. Only the manager validates approvals, builds and publishes. If the broker or model is unavailable, restore the worker and run resume. No fallback to an unapproved model occurs.
+
+The delivery CI uses a disposable loopback broker, submits a design with no worker, checks the saved checkpoint, starts a separate worker without manager credentials and resumes the approved run before staging.

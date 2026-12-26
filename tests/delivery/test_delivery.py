@@ -112,3 +112,33 @@ def test_restart_during_publish(run, tmp_path):
         run(check=lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     assert run("resume")["phase"] == "completed"
     assert not read(tmp_path / "stage.json")["previous"]
+
+
+def test_altered_blueprint_cannot_be_approved(run, tmp_path):
+    run("start", brief="Review")
+    state = run()
+    state["spec"]["item"] = "Changed"
+    (tmp_path / "run.json").write_text(json.dumps(state))
+    with pytest.raises(PermissionError):
+        run()
+
+
+def test_dynamic_fields():
+    from services.manager.delivery import Blueprint, render
+
+    spec = Blueprint(
+        title="Inventory",
+        item="Part",
+        categories=["Tools", "Cables"],
+        fields=[
+            {"kind": "number", "label": "Quantity <kg>"},
+            {"kind": "date", "label": "Restock"},
+        ],
+    )
+    page = render(dict(spec=spec.model_dump(), project_id="abc"))["index.html"]
+    assert 'data-extra type="number"' in page and "Quantity &lt;kg&gt;" in page
+    assert 'data-extra type="date"' in page and "__FIELDS__" not in page
+    with pytest.raises(ValueError):
+        Blueprint.model_validate(
+            {**spec.model_dump(), "fields": [{"kind": "script", "label": "Untrusted"}]}
+        )

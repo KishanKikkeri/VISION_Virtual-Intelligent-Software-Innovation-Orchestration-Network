@@ -6,7 +6,7 @@ VISION coordinates software delivery through a manager, specialist services, wor
 
 ## Try the delivery workflow
 
-Follow the [manager delivery guide](docs/MANAGER_DELIVERY.md) to turn a brief into a working tracker, review the blueprint, test the generated repository and publish it to a loopback staging server. The tracker profile runs independently of the distributed services. It uses Ollama through the existing model adapter.
+Follow the [manager delivery guide](docs/MANAGER_DELIVERY.md) to turn a brief into a working tracker, review the blueprint, test the generated repository and publish it to a loopback staging server. The record management profile supports optional distributed inference over NATS. See the delivery guide for private worker setup. It uses Ollama through the existing model adapter.
 
 ## Development
 
