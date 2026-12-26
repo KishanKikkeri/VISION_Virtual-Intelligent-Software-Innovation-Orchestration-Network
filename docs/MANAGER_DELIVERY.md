@@ -33,3 +33,7 @@ Run pytest tests/delivery -q for failure drills. The Manager delivery workflow u
 Set VISION_DESIGN_NATS on the manager and design workers to the same private NATS broker. Start workers with python -m services.manager.design_worker and set OLLAMA_MODEL and OLLAMA_BASE_URL on each worker. Use a dedicated TLS broker with authenticated identities, subject ACLs and protected reply inboxes outside loopback. Briefs are sent to the broker. Keep signing credentials, approval tokens and repository access off workers. Only the manager validates approvals, builds and publishes. If the broker or model is unavailable, restore the worker and run resume. No fallback to an unapproved model occurs.
 
 The delivery CI uses a disposable loopback broker, submits a design with no worker, checks the saved checkpoint, starts a separate worker without manager credentials and resumes the approved run before staging.
+
+### Memory-mapped 30B proof
+
+The Qwen3 Coder 30B delivery workflow downloads the official Ollama model, serves its GGUF layer with llama.cpp on loopback, then runs an inventory brief through manager approvals, generated unit tests and staging verification. This CPU path uses disk-backed memory mapping. It downloads approximately 19 GB, so it only runs on changes to that proof or manual dispatch. The transport is OpenAI-compatible and no cloud API key is used. Approval identities are disposable CI fixtures.

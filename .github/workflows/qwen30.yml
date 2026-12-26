@@ -1,0 +1,42 @@
+name: Qwen3 Coder 30B delivery
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['scripts/ops/prove_qwen30.py', '.github/workflows/qwen30.yml']
+permissions:
+  contents: read
+jobs:
+  mapped-inference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - name: Retrieve official 30B model and resolve GGUF layer
+        run: |
+          docker run -d --name registry-client -v "$RUNNER_TEMP/models:/root/.ollama" ollama/ollama
+          for i in {1..30}; do docker exec registry-client ollama list && break; sleep 1; done
+          docker exec registry-client ollama pull qwen3-coder:30b >/tmp/download.log 2>&1 || { tail -c 800 /tmp/download.log; exit 1; }
+          layer=$(docker exec registry-client cat /root/.ollama/models/manifests/registry.ollama.ai/library/qwen3-coder/30b | jq -r '.layers[] | select(.mediaType=="application/vnd.ollama.image.model") | .digest')
+          [[ "$layer" =~ ^sha256:[a-f0-9]{64}$ ]]
+          docker stop registry-client
+          echo "MODEL_FILE=${layer/:/-}" >> "$GITHUB_ENV"
+      - name: Load memory-mapped model on CPU
+        run: |
+          docker run -d --name mapped -p 127.0.0.1:8090:8080 -v "$RUNNER_TEMP/models/models/blobs:/models:ro" ghcr.io/ggml-org/llama.cpp:server -m "/models/$MODEL_FILE" --alias qwen3-coder:30b --host 0.0.0.0 --port 8080 -c 2048 -np 1 --no-warmup
+          curl --retry 100 --retry-delay 2 --retry-all-errors -fsS http://127.0.0.1:8090/health
+      - run: python scripts/ops/prove_qwen30.py "$RUNNER_TEMP/inventory"
+      - if: failure()
+        run: docker logs --tail 40 mapped || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inventory-qwen30
+          path: ${{ runner.temp }}/inventory/
